@@ -15,6 +15,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -50,7 +51,18 @@ class CameraActivity : ComponentActivity() {
     private var lens = CameraSelector.LENS_FACING_BACK
     private var flash = false
     private var videoMode = false
-    private val requestCode = 81
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val cameraGranted = grants[Manifest.permission.CAMERA] == true
+        val audioGranted = grants[Manifest.permission.RECORD_AUDIO] == true
+        if (cameraGranted && audioGranted) {
+            startCamera()
+        } else {
+            toast("Camera aur microphone permission zaroori hai")
+            finish()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,9 +70,13 @@ class CameraActivity : ComponentActivity() {
         window.navigationBarColor = Color.BLACK
         executor = Executors.newSingleThreadExecutor()
         buildUi()
-        if (hasPermissions()) startCamera() else ActivityCompat.requestPermissions(
-            this, arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), requestCode
-        )
+        if (hasPermissions()) {
+            startCamera()
+        } else {
+            permissionLauncher.launch(
+                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+            )
+        }
     }
 
     private fun buildUi() {
@@ -134,15 +150,6 @@ class CameraActivity : ComponentActivity() {
 
     private fun hasPermissions() = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (requestCode == this.requestCode && hasPermissions()) startCamera()
-        else if (requestCode == this.requestCode) {
-            toast("Camera aur microphone permission zaroori hai")
-            finish()
-        }
-    }
 
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
