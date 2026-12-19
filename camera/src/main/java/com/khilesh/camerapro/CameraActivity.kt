@@ -11,6 +11,8 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.net.Uri
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -37,6 +39,9 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -59,6 +64,11 @@ class CameraActivity : ComponentActivity() {
     private var flash = false
     private var videoMode = false
     private var evStep = 0
+    private var aiAssist = true
+    private var currentZoom = 1f
+    private lateinit var zoomSlider: SeekBar
+    private lateinit var zoomValue: TextView
+    private lateinit var scaleDetector: ScaleGestureDetector
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -154,8 +164,11 @@ class CameraActivity : ComponentActivity() {
         }
         quick.addView(ev)
         top.addView(quick, LinearLayout.LayoutParams(0, dp(54), 1f))
-        val focus = pill("◎", { toast("Tap on preview to focus") })
-        top.addView(focus, LinearLayout.LayoutParams(dp(48), dp(46)).apply { leftMargin = dp(8) })
+        val aiButton = pill("AI", {
+            aiAssist = !aiAssist
+            toast(if (aiAssist) "Offline AI Scene Detection ON" else "Offline AI OFF")
+        }, true)
+        top.addView(aiButton, LinearLayout.LayoutParams(dp(48), dp(46)).apply { leftMargin = dp(8) })
         val settings = pill("⠿", { showSettings() })
         top.addView(settings, LinearLayout.LayoutParams(dp(48), dp(46)).apply { leftMargin = dp(8) })
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -170,7 +183,31 @@ class CameraActivity : ComponentActivity() {
         lensRow.addView(pill("2x", { setZoom(2f) }), LinearLayout.LayoutParams(dp(54), dp(44)).apply { leftMargin = dp(12) })
         lensRow.addView(pill("0.6x", { setZoom(0.6f) }), LinearLayout.LayoutParams(dp(60), dp(44)).apply { leftMargin = dp(12) })
         root.addView(lensRow, FrameLayout.LayoutParams(-1, dp(54), Gravity.BOTTOM).apply {
-            bottomMargin = dp(220)
+            bottomMargin = dp(250)
+        })
+        val zoomPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(28), 0, dp(28), 0)
+            background = rounded(Color.argb(185, 20, 20, 22), 24)
+        }
+        zoomValue = txt("1.0x", 12f, Color.WHITE, true)
+        zoomPanel.addView(zoomValue, LinearLayout.LayoutParams(dp(48), dp(34)))
+        zoomSlider = SeekBar(this).apply {
+            max = 1000
+            progress = 0
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) applyLinearZoom(progress / 1000f)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        zoomPanel.addView(zoomSlider, LinearLayout.LayoutParams(0, dp(36), 1f))
+        root.addView(zoomPanel, FrameLayout.LayoutParams(-1, dp(42), Gravity.BOTTOM).apply {
+            bottomMargin = dp(300)
+            leftMargin = dp(24); rightMargin = dp(24)
         })
 
         // Black camera tray: gallery, shutter, switch, then mode carousel.
@@ -248,8 +285,16 @@ class CameraActivity : ComponentActivity() {
         root.addView(tray, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
 
+        scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val state = camera?.cameraInfo?.zoomState?.value ?: return false
+                setZoom(currentZoom * detector.scaleFactor)
+                return true
+            }
+        })
         previewView.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP) {
+            scaleDetector.onTouchEvent(event)
+            if (event.action == MotionEvent.ACTION_UP && !scaleDetector.isInProgress) {
                 val point = previewView.meteringPointFactory.createPoint(event.x, event.y)
                 val action = FocusMeteringAction.Builder(point,
                     FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
@@ -272,8 +317,18 @@ class CameraActivity : ComponentActivity() {
 
     private fun setZoom(factor: Float) {
         val state = camera?.cameraInfo?.zoomState?.value ?: return
-        val linear = ((factor - 1f) / (state.maxZoomRatio - 1f)).coerceIn(0f, 1f)
+        currentZoom = factor.coerceIn(state.minZoomRatio, state.maxZoomRatio)
+        val linear = ((currentZoom - state.minZoomRatio) / (state.maxZoomRatio - state.minZoomRatio)).coerceIn(0f, 1f)
         camera?.cameraControl?.setLinearZoom(linear)
+        if (::zoomValue.isInitialized) zoomValue.text = String.format(Locale.US, "%.1fx", currentZoom)
+        if (::zoomSlider.isInitialized && !zoomSlider.isPressed) zoomSlider.progress = (linear * 1000).toInt()
+    }
+
+    private fun applyLinearZoom(linear: Float) {
+        camera?.cameraControl?.setLinearZoom(linear.coerceIn(0f, 1f))
+        val state = camera?.cameraInfo?.zoomState?.value ?: return
+        currentZoom = state.minZoomRatio + linear * (state.maxZoomRatio - state.minZoomRatio)
+        zoomValue.text = String.format(Locale.US, "%.1fx", currentZoom)
     }
 
     private fun toggleFlash() {
@@ -314,6 +369,8 @@ class CameraActivity : ComponentActivity() {
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(this, selector, preview, imageCapture, videoCapture)
                 camera?.cameraControl?.enableTorch(flash)
+                currentZoom = 1f
+                applyLinearZoom(0f)
             } catch (e: Exception) { toast("Camera start nahi hua: ${e.localizedMessage}") }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -329,9 +386,32 @@ class CameraActivity : ComponentActivity() {
         }
         val options = ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
         capture.takePicture(options, executor, object : ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(output: ImageCapture.OutputFileResults) { runOnUiThread { toast("Photo Gallery mein save ho gayi") } }
+            override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                runOnUiThread { toast("Photo Gallery mein save ho gayi") }
+                if (aiAssist && output.savedUri != null) analyzeSceneOffline(output.savedUri!!)
+            }
             override fun onError(exception: ImageCaptureException) { runOnUiThread { toast("Photo error: ${exception.message}") } }
         })
+    }
+
+    private fun analyzeSceneOffline(uri: Uri) {
+        try {
+            val image = InputImage.fromFilePath(this, uri)
+            val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
+            labeler.process(image)
+                .addOnSuccessListener { labels ->
+                    val topLabels = labels.sortedByDescending { it.confidence }.take(3)
+                        .joinToString(", ") { it.text }
+                    if (topLabels.isNotBlank()) toast("AI Scene: $topLabels")
+                    labeler.close()
+                }
+                .addOnFailureListener {
+                    labeler.close()
+                    toast("AI analysis is not available for this photo")
+                }
+        } catch (_: Exception) {
+            toast("Offline AI analysis failed")
+        }
     }
 
     private fun toggleVideo() {
