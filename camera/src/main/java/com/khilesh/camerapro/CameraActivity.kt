@@ -32,6 +32,7 @@ import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.PendingRecording
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
@@ -63,6 +64,8 @@ class CameraActivity : ComponentActivity() {
     private var lens = CameraSelector.LENS_FACING_BACK
     private var flash = false
     private var videoMode = false
+    private var video4k = true
+    private lateinit var videoQualityControl: TextView
     private var evStep = 0
     private var aiAssist = true
     private var currentZoom = 1f
@@ -163,6 +166,21 @@ class CameraActivity : ComponentActivity() {
             }
         }
         quick.addView(ev)
+        videoQualityControl = txt("4K", 12f, Color.WHITE, true).apply {
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            isClickable = true
+            setOnClickListener {
+                if (recording != null) toast("Recording band karne ke baad quality badlein")
+                else {
+                    video4k = !video4k
+                    text = if (video4k) "4K" else "FHD"
+                    setTextColor(if (video4k) Color.rgb(255, 195, 45) else Color.WHITE)
+                    startCamera()
+                    toast(if (video4k) "4K selected; 60 FPS only if camera profile supports it" else "Full HD selected")
+                }
+            }
+        }
+        quick.addView(videoQualityControl)
         top.addView(quick, LinearLayout.LayoutParams(0, dp(54), 1f))
         val aiButton = pill("AI", {
             aiAssist = !aiAssist
@@ -363,7 +381,12 @@ class CameraActivity : ComponentActivity() {
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .setFlashMode(if (flash) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
                 .build()
-            val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.FHD)).build()
+            val requestedQuality = if (video4k) Quality.UHD else Quality.FHD
+            val fallback = if (video4k) FallbackStrategy.lowerQualityThan(Quality.UHD)
+                           else FallbackStrategy.lowerQualityThan(Quality.FHD)
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(requestedQuality, fallback))
+                .build()
             videoCapture = VideoCapture.withOutput(recorder)
             try {
                 provider.unbindAll()
