@@ -11,8 +11,8 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -45,10 +45,11 @@ import java.util.concurrent.TimeUnit
 
 class CameraActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
-    private lateinit var info: TextView
-    private lateinit var captureButton: TextView
-    private lateinit var recordButton: TextView
-    private lateinit var flashButton: TextView
+    private lateinit var statusText: TextView
+    private lateinit var shutter: TextView
+    private lateinit var videoAction: TextView
+    private lateinit var flashControl: TextView
+    private lateinit var zoomText: TextView
     private lateinit var executor: ExecutorService
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
@@ -57,6 +58,7 @@ class CameraActivity : ComponentActivity() {
     private var lens = CameraSelector.LENS_FACING_BACK
     private var flash = false
     private var videoMode = false
+    private var evStep = 0
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -80,29 +82,28 @@ class CameraActivity : ComponentActivity() {
         else permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    private fun shape(color: Int, radius: Int, stroke: Int = Color.TRANSPARENT) =
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun rounded(color: Int, radius: Int, stroke: Int = Color.TRANSPARENT) =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
-            if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+            if (stroke != Color.TRANSPARENT) setStroke(dp(2), stroke)
         }
 
-    private fun label(text: String, size: Float = 12f, color: Int = Color.WHITE, bold: Boolean = false) =
+    private fun txt(value: String, size: Float = 14f, color: Int = Color.WHITE, bold: Boolean = false) =
         TextView(this).apply {
-            this.text = text
+            text = value
             textSize = size
             setTextColor(color)
             gravity = Gravity.CENTER
-            if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
             includeFontPadding = false
+            if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
 
-    private fun control(text: String, action: () -> Unit, selected: Boolean = false): TextView =
-        label(text, 12f, if (selected) Color.BLACK else Color.WHITE, true).apply {
-            background = shape(if (selected) Color.WHITE else Color.rgb(43, 48, 55), 18)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+    private fun pill(value: String, action: () -> Unit, active: Boolean = false): TextView =
+        txt(value, 13f, if (active) Color.BLACK else Color.WHITE, true).apply {
+            background = rounded(if (active) Color.WHITE else Color.rgb(35, 35, 38), 30)
+            setPadding(dp(15), dp(10), dp(15), dp(10))
             isClickable = true
             isFocusable = true
             setOnClickListener { action() }
@@ -116,126 +117,174 @@ class CameraActivity : ComponentActivity() {
         }
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
 
-        // Top camera toolbar
+        // Top controls: flash, HDR/EV, settings.
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = shape(Color.argb(175, 12, 14, 18), 22)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = rounded(Color.rgb(8, 8, 9), 0)
         }
-        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
-        brand.addView(label("AI CAMERA PRO", 14f, Color.WHITE, true))
-        brand.addView(label("PRO DSLR  •  CAMERA", 9f, Color.LTGRAY))
-        top.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
-        flashButton = control("⚡ OFF", { toggleFlash() })
-        top.addView(flashButton)
-        val switch = control("↻", { switchCamera() })
-        val switchLp = LinearLayout.LayoutParams(dp(48), dp(42)).apply { leftMargin = dp(8) }
-        top.addView(switch, switchLp)
-        root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
-            setMargins(dp(12), dp(12), dp(12), 0)
+        val quick = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(Color.rgb(35, 35, 38), 30)
+            setPadding(dp(5), dp(4), dp(5), dp(4))
+        }
+        flashControl = txt("ϟ OFF", 13f, Color.WHITE, true).apply {
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            isClickable = true
+            setOnClickListener { toggleFlash() }
+        }
+        quick.addView(flashControl)
+        val hdr = txt("◉ HDR", 12f, Color.WHITE, true).apply {
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            isClickable = true
+            setOnClickListener { toast("HDR Auto") }
+        }
+        quick.addView(hdr)
+        val ev = txt("EV  0.0", 13f, Color.WHITE, true).apply {
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            isClickable = true
+            setOnClickListener {
+                evStep = (evStep + 1) % 5
+                val value = (evStep - 2) * 0.5f
+                text = String.format(Locale.US, "EV  %.1f", value)
+                camera?.cameraControl?.setExposureCompensationIndex(evStep - 2)
+            }
+        }
+        quick.addView(ev)
+        top.addView(quick, LinearLayout.LayoutParams(0, dp(54), 1f))
+        val focus = pill("◎", { toast("Tap on preview to focus") })
+        top.addView(focus, LinearLayout.LayoutParams(dp(48), dp(46)).apply { leftMargin = dp(8) })
+        val settings = pill("⠿", { showSettings() })
+        top.addView(settings, LinearLayout.LayoutParams(dp(48), dp(46)).apply { leftMargin = dp(8) })
+        root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+
+        // Lens/zoom selector floats just above the shutter tray.
+        val lensRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+        }
+        lensRow.addView(pill("1x", { setZoom(1f) }, true), LinearLayout.LayoutParams(dp(54), dp(44)))
+        lensRow.addView(pill("2x", { setZoom(2f) }), LinearLayout.LayoutParams(dp(54), dp(44)).apply { leftMargin = dp(12) })
+        lensRow.addView(pill("0.6x", { setZoom(0.6f) }), LinearLayout.LayoutParams(dp(60), dp(44)).apply { leftMargin = dp(12) })
+        root.addView(lensRow, FrameLayout.LayoutParams(-1, dp(54), Gravity.BOTTOM).apply {
+            bottomMargin = dp(220)
         })
 
-        // Bottom control deck, kept inside the safe content area.
-        val deck = LinearLayout(this).apply {
+        // Black camera tray: gallery, shutter, switch, then mode carousel.
+        val tray = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(225, 18, 21, 27), Color.rgb(8, 10, 14))
-            ).apply { cornerRadii = floatArrayOf(dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), 0f, 0f, 0f, 0f) }
-            elevation = dp(12).toFloat()
-        }
-
-        val zoomHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        zoomHeader.addView(label("ZOOM", 10f, Color.LTGRAY, true), LinearLayout.LayoutParams(0, dp(28), 1f))
-        zoomHeader.addView(label("1.0x", 11f, Color.WHITE, true))
-        deck.addView(zoomHeader)
-        val zoom = SeekBar(this).apply {
-            max = 100
-            progress = 0
-            progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(76, 205, 185))
-            thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) camera?.cameraControl?.setLinearZoom(progress / 100f)
-                    if (fromUser) (zoomHeader.getChildAt(1) as TextView).text = String.format(Locale.US, "%.1fx", 1f + progress / 100f * 3f)
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        deck.addView(zoom, LinearLayout.LayoutParams(-1, dp(36)))
-
-        val modes = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = shape(Color.rgb(35, 39, 46), 22)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+            setBackgroundColor(Color.BLACK)
         }
-        val photoMode = control("PHOTO", { setMode(false) }, true)
-        val videoModeButton = control("VIDEO", { setMode(true) })
-        modes.addView(photoMode, LinearLayout.LayoutParams(0, dp(42), 1f))
-        modes.addView(videoModeButton, LinearLayout.LayoutParams(0, dp(42), 1f))
-        deck.addView(modes, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
-
-        val actions = LinearLayout(this).apply {
+        val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(2))
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val gallery = label("▧\nGALLERY", 10f, Color.WHITE, true).apply {
-            setLineSpacing(dp(3).toFloat(), 1f)
+        val gallery = txt("▣", 27f, Color.WHITE).apply {
+            background = rounded(Color.rgb(40, 40, 43), 14)
             isClickable = true
             setOnClickListener { openGallery() }
         }
-        actions.addView(gallery, LinearLayout.LayoutParams(0, dp(76), 1f))
-        captureButton = label("●", 34f, Color.BLACK, true).apply {
+        actionRow.addView(gallery, LinearLayout.LayoutParams(dp(62), dp(62)).apply { leftMargin = dp(16) })
+        actionRow.addView(txt(""), LinearLayout.LayoutParams(0, 1, 1f))
+        shutter = txt("●", 38f, Color.BLACK, true).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.WHITE)
-                setStroke(dp(5), Color.rgb(120, 130, 140))
+                setStroke(dp(5), Color.BLACK)
             }
+            elevation = dp(3).toFloat()
             isClickable = true
             isFocusable = true
-            setOnClickListener { takePhoto() }
+            setOnClickListener { if (videoMode) toggleVideo() else takePhoto() }
         }
-        actions.addView(captureButton, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
-            leftMargin = dp(10); rightMargin = dp(10)
-        })
-        recordButton = label("↻\nSWITCH", 10f, Color.WHITE, true).apply {
-            setLineSpacing(dp(3).toFloat(), 1f)
+        actionRow.addView(shutter, LinearLayout.LayoutParams(dp(88), dp(88)))
+        actionRow.addView(txt(""), LinearLayout.LayoutParams(0, 1, 1f))
+        val switch = txt("⟳", 34f, Color.WHITE).apply {
+            background = rounded(Color.rgb(38, 38, 42), 40)
             isClickable = true
-            setOnClickListener { if (videoMode) toggleVideo() else switchCamera() }
+            setOnClickListener { switchCamera() }
         }
-        actions.addView(recordButton, LinearLayout.LayoutParams(0, dp(76), 1f))
-        deck.addView(actions)
+        actionRow.addView(switch, LinearLayout.LayoutParams(dp(62), dp(62)).apply { rightMargin = dp(16) })
+        tray.addView(actionRow, LinearLayout.LayoutParams(-1, dp(100)))
 
-        info = label("PHOTO MODE  •  Tap preview to focus", 10f, Color.LTGRAY)
-        deck.addView(info, LinearLayout.LayoutParams(-1, dp(24)))
-        root.addView(deck, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            setMargins(0, 0, 0, 0)
-        })
+        val modesScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = android.view.View.OVER_SCROLL_NEVER
+        }
+        val modes = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(4))
+        }
+        val modeNames = listOf("PRO", "VIDEO", "PHOTO", "PORTRAIT", "TEXT")
+        modeNames.forEach { name ->
+            val selected = (name == "VIDEO" && videoMode) || (name == "PHOTO" && !videoMode)
+            val item = txt(name, 15f, if (selected) Color.rgb(255, 190, 55) else Color.LTGRAY, selected).apply {
+                background = if (selected) rounded(Color.rgb(40, 40, 44), 30) else null
+                setPadding(dp(17), dp(13), dp(17), dp(13))
+                isClickable = true
+                setOnClickListener {
+                    when (name) {
+                        "VIDEO" -> setMode(true)
+                        "PHOTO", "PRO", "PORTRAIT", "TEXT" -> {
+                            if (name != "PHOTO") toast("$name mode coming soon")
+                            setMode(false)
+                        }
+                    }
+                    rebuildModeSelection(modes, modeNames, name)
+                }
+            }
+            modes.addView(item)
+        }
+        modesScroll.addView(modes)
+        tray.addView(modesScroll, LinearLayout.LayoutParams(-1, dp(58)))
+        statusText = txt("PHOTO  •  Tap preview to focus", 10f, Color.GRAY)
+        tray.addView(statusText, LinearLayout.LayoutParams(-1, dp(18)))
+        root.addView(tray, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
 
         previewView.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_UP) {
                 val point = previewView.meteringPointFactory.createPoint(event.x, event.y)
-                val action = FocusMeteringAction.Builder(
-                    point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-                ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                val action = FocusMeteringAction.Builder(point,
+                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                    .setAutoCancelDuration(3, TimeUnit.SECONDS).build()
                 camera?.cameraControl?.startFocusAndMetering(action)
             }
             true
         }
     }
 
+    private fun rebuildModeSelection(row: LinearLayout, names: List<String>, selected: String) {
+        for (i in 0 until row.childCount) {
+            val v = row.getChildAt(i) as TextView
+            val name = names[i]
+            val active = name == selected
+            v.setTextColor(if (active) Color.rgb(255, 190, 55) else Color.LTGRAY)
+            v.background = if (active) rounded(Color.rgb(40, 40, 44), 30) else null
+        }
+    }
+
+    private fun setZoom(factor: Float) {
+        val state = camera?.cameraInfo?.zoomState?.value ?: return
+        val linear = ((factor - 1f) / (state.maxZoomRatio - 1f)).coerceIn(0f, 1f)
+        camera?.cameraControl?.setLinearZoom(linear)
+    }
+
     private fun toggleFlash() {
         flash = !flash
         camera?.cameraControl?.enableTorch(flash)
-        flashButton.text = if (flash) "⚡ ON" else "⚡ OFF"
-        flashButton.background = shape(if (flash) Color.rgb(76, 205, 185) else Color.rgb(43, 48, 55), 18)
-        flashButton.setTextColor(if (flash) Color.BLACK else Color.WHITE)
+        flashControl.text = if (flash) "ϟ ON" else "ϟ OFF"
+        flashControl.setTextColor(if (flash) Color.rgb(255, 195, 45) else Color.WHITE)
+    }
+
+    private fun showSettings() {
+        Toast.makeText(this, "Settings: Resolution FHD • Grid OFF • Timer OFF", Toast.LENGTH_LONG).show()
     }
 
     private fun switchCamera() {
@@ -245,10 +294,8 @@ class CameraActivity : ComponentActivity() {
 
     private fun setMode(video: Boolean) {
         videoMode = video
-        info.text = if (video) "VIDEO MODE  •  Tap record to start / stop" else "PHOTO MODE  •  Tap preview to focus"
-        captureButton.text = if (video) "●" else "●"
-        recordButton.text = if (video) if (recording == null) "●\nRECORD" else "■\nSTOP" else "↻\nSWITCH"
-        recordButton.setOnClickListener { if (videoMode) toggleVideo() else switchCamera() }
+        statusText.text = if (video) "VIDEO  •  Tap shutter to start / stop" else "PHOTO  •  Tap preview to focus"
+        shutter.text = if (video && recording != null) "■" else "●"
     }
 
     private fun startCamera() {
@@ -290,7 +337,7 @@ class CameraActivity : ComponentActivity() {
     private fun toggleVideo() {
         if (!videoMode) { setMode(true); return }
         val active = recording
-        if (active != null) { active.stop(); recordButton.text = "●\nRECORD"; return }
+        if (active != null) { active.stop(); shutter.text = "●"; return }
         val capture = videoCapture ?: return toast("Video camera ready nahi hai")
         val name = "AICamera_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.mp4"
         val values = ContentValues().apply {
@@ -304,11 +351,11 @@ class CameraActivity : ComponentActivity() {
         recording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
             if (event is VideoRecordEvent.Finalize) {
                 recording = null
-                recordButton.text = "●\nRECORD"
+                shutter.text = "●"
                 toast(if (event.hasError()) "Video save error: ${event.error}" else "Video Gallery mein save ho gaya")
             }
         }
-        recordButton.text = "■\nSTOP"
+        shutter.text = "■"
         toast("Recording started")
     }
 
