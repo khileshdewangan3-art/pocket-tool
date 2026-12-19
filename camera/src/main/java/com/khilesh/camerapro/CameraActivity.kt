@@ -67,6 +67,7 @@ class CameraActivity : ComponentActivity() {
     private var video4k = true
     private lateinit var videoQualityControl: TextView
     private var evStep = 0
+    private var hdrEnabled = false
     private var aiAssist = true
     private var currentZoom = 1f
     private lateinit var zoomSlider: SeekBar
@@ -114,9 +115,9 @@ class CameraActivity : ComponentActivity() {
         }
 
     private fun pill(value: String, action: () -> Unit, active: Boolean = false): TextView =
-        txt(value, 13f, if (active) Color.BLACK else Color.WHITE, true).apply {
+        txt(value, 16f, if (active) Color.BLACK else Color.WHITE, true).apply {
             background = rounded(if (active) Color.WHITE else Color.rgb(35, 35, 38), 30)
-            setPadding(dp(15), dp(10), dp(15), dp(10))
+            setPadding(dp(18), dp(14), dp(18), dp(14))
             isClickable = true
             isFocusable = true
             setOnClickListener { action() }
@@ -143,19 +144,24 @@ class CameraActivity : ComponentActivity() {
             background = rounded(Color.rgb(35, 35, 38), 30)
             setPadding(dp(5), dp(4), dp(5), dp(4))
         }
-        flashControl = txt("ϟ OFF", 13f, Color.WHITE, true).apply {
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+        flashControl = txt("ϟ OFF", 16f, Color.WHITE, true).apply {
+            setPadding(dp(16), dp(13), dp(16), dp(13))
             isClickable = true
             setOnClickListener { toggleFlash() }
         }
         quick.addView(flashControl)
-        val hdr = txt("◉ HDR", 12f, Color.WHITE, true).apply {
-            setPadding(dp(10), dp(9), dp(10), dp(9))
+        val hdr = txt("◉ HDR", 15f, Color.WHITE, true).apply {
+            setPadding(dp(14), dp(13), dp(14), dp(13))
             isClickable = true
-            setOnClickListener { toast("HDR Auto") }
+            setOnClickListener {
+                hdrEnabled = !hdrEnabled
+                text = if (hdrEnabled) "◉ HDR ON" else "◉ HDR OFF"
+                setTextColor(if (hdrEnabled) Color.rgb(255, 195, 45) else Color.WHITE)
+                toast(if (hdrEnabled) "HDR request enabled only where camera supports it" else "HDR OFF")
+            }
         }
         quick.addView(hdr)
-        val ev = txt("EV  0.0", 13f, Color.WHITE, true).apply {
+        val ev = txt("EV  0.0", 16f, Color.WHITE, true).apply {
             setPadding(dp(10), dp(9), dp(10), dp(9))
             isClickable = true
             setOnClickListener {
@@ -166,7 +172,7 @@ class CameraActivity : ComponentActivity() {
             }
         }
         quick.addView(ev)
-        videoQualityControl = txt("4K", 12f, Color.WHITE, true).apply {
+        videoQualityControl = txt("4K", 15f, Color.WHITE, true).apply {
             setPadding(dp(10), dp(9), dp(10), dp(9))
             isClickable = true
             setOnClickListener {
@@ -181,12 +187,12 @@ class CameraActivity : ComponentActivity() {
             }
         }
         quick.addView(videoQualityControl)
-        top.addView(quick, LinearLayout.LayoutParams(0, dp(54), 1f))
+        top.addView(quick, LinearLayout.LayoutParams(0, dp(64), 1f))
         val aiButton = pill("AI", {
             aiAssist = !aiAssist
             toast(if (aiAssist) "Offline AI Scene Detection ON" else "Offline AI OFF")
         }, true)
-        top.addView(aiButton, LinearLayout.LayoutParams(dp(48), dp(46)).apply { leftMargin = dp(8) })
+        top.addView(aiButton, LinearLayout.LayoutParams(dp(56), dp(54)).apply { leftMargin = dp(8) })
         val settings = pill("⠿", { showSettings() })
         top.addView(settings, LinearLayout.LayoutParams(dp(48), dp(46)).apply { leftMargin = dp(8) })
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -209,7 +215,7 @@ class CameraActivity : ComponentActivity() {
             setPadding(dp(28), 0, dp(28), 0)
             background = rounded(Color.argb(185, 20, 20, 22), 24)
         }
-        zoomValue = txt("1.0x", 12f, Color.WHITE, true)
+        zoomValue = txt("1.0x", 15f, Color.WHITE, true)
         zoomPanel.addView(zoomValue, LinearLayout.LayoutParams(dp(48), dp(34)))
         zoomSlider = SeekBar(this).apply {
             max = 1000
@@ -246,7 +252,7 @@ class CameraActivity : ComponentActivity() {
         }
         actionRow.addView(gallery, LinearLayout.LayoutParams(dp(62), dp(62)).apply { leftMargin = dp(16) })
         actionRow.addView(txt(""), LinearLayout.LayoutParams(0, 1, 1f))
-        shutter = txt("●", 38f, Color.BLACK, true).apply {
+        shutter = txt("●", 44f, Color.BLACK, true).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.WHITE)
@@ -257,7 +263,7 @@ class CameraActivity : ComponentActivity() {
             isFocusable = true
             setOnClickListener { if (videoMode) toggleVideo() else takePhoto() }
         }
-        actionRow.addView(shutter, LinearLayout.LayoutParams(dp(88), dp(88)))
+        actionRow.addView(shutter, LinearLayout.LayoutParams(dp(100), dp(100)))
         actionRow.addView(txt(""), LinearLayout.LayoutParams(0, 1, 1f))
         val switch = txt("⟳", 34f, Color.WHITE).apply {
             background = rounded(Color.rgb(38, 38, 42), 40)
@@ -279,9 +285,9 @@ class CameraActivity : ComponentActivity() {
         val modeNames = listOf("PRO", "VIDEO", "PHOTO", "PORTRAIT", "TEXT")
         modeNames.forEach { name ->
             val selected = (name == "VIDEO" && videoMode) || (name == "PHOTO" && !videoMode)
-            val item = txt(name, 15f, if (selected) Color.rgb(255, 190, 55) else Color.LTGRAY, selected).apply {
+            val item = txt(name, 18f, if (selected) Color.rgb(255, 190, 55) else Color.LTGRAY, selected).apply {
                 background = if (selected) rounded(Color.rgb(40, 40, 44), 30) else null
-                setPadding(dp(17), dp(13), dp(17), dp(13))
+                setPadding(dp(20), dp(16), dp(20), dp(16))
                 isClickable = true
                 setOnClickListener {
                     when (name) {
@@ -298,7 +304,7 @@ class CameraActivity : ComponentActivity() {
         }
         modesScroll.addView(modes)
         tray.addView(modesScroll, LinearLayout.LayoutParams(-1, dp(58)))
-        statusText = txt("PHOTO  •  Tap preview to focus", 10f, Color.GRAY)
+        statusText = txt("PHOTO  •  Tap preview to focus", 12f, Color.GRAY)
         tray.addView(statusText, LinearLayout.LayoutParams(-1, dp(18)))
         root.addView(tray, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
