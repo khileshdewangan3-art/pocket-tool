@@ -45,6 +45,9 @@ class MainActivity : Activity() {
     private var p2pReceiver: BroadcastReceiver? = null
     private val nearbyPeers = linkedMapOf<String, WifiP2pDevice>()
     private val sharePickRequest = 7402
+    private val bluetoothPickRequest = 7403
+    private val folderPickRequest = 7404
+    private var selectedShareFolder: android.net.Uri? = null
     private var shareSocket: java.net.Socket? = null
     private var shareServerSocket: ServerSocket? = null
     private var shareInput: DataInputStream? = null
@@ -54,6 +57,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.hide()
+        selectedShareFolder = getPreferences(MODE_PRIVATE).getString("share_folder_uri", null)?.let { android.net.Uri.parse(it) }
         val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 31) {
             permissions.add(Manifest.permission.BLUETOOTH_SCAN)
@@ -79,6 +83,27 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(10),dp(16),dp(22)) }
         scroll.addView(body); page.addView(scroll); setContentView(page)
+
+        heading("PocketTool • File Share")
+        val fileShare = card()
+        fileShare.addView(label("BLUETOOTH • NEARBY • WI-FI / HOTSPOT"))
+        val shareActions = row()
+        shareActions.addView(button("NEARBY DEVICES") { discoverNearbyDevices() }, weight())
+        shareActions.addView(button("BLUETOOTH PAIR") { openBluetoothPairing() }, weight())
+        fileShare.addView(shareActions)
+        val transferActions = row()
+        transferActions.addView(button("SEND FILE") { chooseBluetoothFile() }, weight())
+        transferActions.addView(button("RECEIVE HELP") {
+            details("Receive over Bluetooth", "Bluetooth se file receive karne ke liye phone ke Bluetooth settings mein device visible rakhein aur incoming transfer accept karein. Android system received file ko Downloads/Bluetooth folder mein save karta hai.")
+        }, weight())
+        fileShare.addView(transferActions)
+        fileShare.addView(button("SELECT FOLDER & BROWSE FILES") { chooseShareFolder() })
+        fileShare.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "selectedFolderInfo" })
+        fileShare.addView(button("START LOCAL FTP SERVER") { startFtpServer() })
+        fileShare.addView(button("STOP LOCAL FTP SERVER") { stopFtpServer() })
+        fileShare.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "fileShareFtpInfo" })
+        fileShare.addView(label("Bluetooth transfer uses Android's secure system sharing. FTP works when both devices are on the same Wi-Fi / hotspot."))
+        body.addView(fileShare)
 
         heading("Infrared remote • NEC")
         val ir = card()
@@ -172,9 +197,101 @@ class MainActivity : Activity() {
 
         status = label("Ready • Offline utility")
         body.addView(status)
+        renderSelectedFolder()
     }
 
 
+
+    @SuppressLint("MissingPermission")
+    private fun openBluetoothPairing() {
+        val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        if (adapter == null) { details("Bluetooth unavailable", "Is phone mein Bluetooth hardware nahi hai."); return }
+        try {
+            if (!adapter.isEnabled) {
+                startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                return
+            }
+            val paired = adapter.bondedDevices
+            val message = if (paired.isEmpty()) "Abhi koi paired device nahi hai. Bluetooth settings mein jaakar doosre phone ko pair karein."
+                else paired.joinToString("\n") { "• ${it.name ?: "Unknown device"}\n  ${it.address}" }
+            details("Paired Bluetooth devices", message + "\n\nNaya device pair karne ke liye Bluetooth settings kholen.")
+            startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+        } catch (e: Exception) { toast("Bluetooth settings open nahi hui: ${e.message}") }
+    }
+
+    private fun chooseBluetoothFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try { startActivityForResult(intent, bluetoothPickRequest) }
+        catch (_: Exception) { toast("File picker open nahi hua") }
+    }
+
+    private fun sendWithBluetooth(uri: android.net.Uri) {
+        try {
+            val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst() && i >= 0) c.getString(i) else "shared_file"
+            } ?: "shared_file"
+            val mime = contentResolver.getType(uri) ?: "*/*"
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(send, "Send $name • Bluetooth / Nearby Share"))
+        } catch (e: Exception) { toast("Share open nahi hua: ${e.message}") }
+    }
+
+    private fun chooseShareFolder() {
+        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), folderPickRequest) }
+        catch (e: Exception) { toast("Folder picker open nahi hua: ${e.message}") }
+    }
+
+    private fun renderSelectedFolder() {
+        val panel = body.findViewWithTag<LinearLayout>("selectedFolderInfo") ?: return
+        panel.removeAllViews()
+        val tree = selectedShareFolder
+        if (tree == null) {
+            panel.addView(label("Koi folder select nahi hai. SELECT FOLDER dabayein."))
+            return
+        }
+        panel.addView(label("Selected folder: $tree"))
+        try {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(tree)
+            val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val projection = arrayOf(
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_SIZE,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            )
+            var count = 0
+            contentResolver.query(children, projection, null, null, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)?.use { c ->
+                val idCol = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val sizeCol = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+                val typeCol = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val dateCol = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (c.moveToNext() && count < 200) {
+                    val name = if (nameCol >= 0) c.getString(nameCol) ?: "Unnamed" else "Unnamed"
+                    val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) android.text.format.Formatter.formatFileSize(this, c.getLong(sizeCol)) else "Folder"
+                    val type = if (typeCol >= 0) c.getString(typeCol) ?: "Unknown" else "Unknown"
+                    val date = if (dateCol >= 0 && !c.isNull(dateCol)) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.getLong(dateCol))) else "—"
+                    val item = card()
+                    item.addView(label("$name\nSize: $size • Type: ${if (type == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) "Folder" else type}\nDate: $date"))
+                    panel.addView(item)
+                    count++
+                }
+            }
+            if (count == 0) panel.addView(label("Selected folder is empty or files cannot be listed."))
+            else panel.addView(label("Showing $count item(s), maximum 200."))
+        } catch (e: Exception) {
+            panel.addView(label("Folder read error: ${e.message}. Permission dobara select karein."))
+        }
+    }
 
     private var phoneShareServer: PocketShareServer? = null
     private var ftpServer: PocketFtpServer? = null
@@ -569,6 +686,16 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == sharePickRequest && resultCode == RESULT_OK) { data?.data?.let { sendNearbyFile(it) }; return }
+        if (requestCode == bluetoothPickRequest && resultCode == RESULT_OK) { data?.data?.let { sendWithBluetooth(it) }; return }
+        if (requestCode == folderPickRequest && resultCode == RESULT_OK) {
+            data?.data?.let { uri ->
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
+                selectedShareFolder = uri
+                getPreferences(MODE_PRIVATE).edit().putString("share_folder_uri", uri.toString()).apply()
+                renderSelectedFolder()
+            }
+            return
+        }
         if (requestCode != passwordBundleRequest || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         try {
