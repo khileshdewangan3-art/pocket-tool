@@ -102,6 +102,9 @@ class MainActivity : Activity() {
         fileShare.addView(button("START LOCAL FTP SERVER") { startFtpServer() })
         fileShare.addView(button("STOP LOCAL FTP SERVER") { stopFtpServer() })
         fileShare.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "fileShareFtpInfo" })
+        fileShare.addView(button("START WI-FI / HOTSPOT UPLOAD + DOWNLOAD") { startPhoneFileServer() })
+        fileShare.addView(button("STOP WI-FI / HOTSPOT SERVER") { stopPhoneFileServer() })
+        fileShare.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "fileSharePhoneInfo" })
         fileShare.addView(label("Bluetooth transfer uses Android's secure system sharing. FTP works when both devices are on the same Wi-Fi / hotspot."))
         body.addView(fileShare)
 
@@ -312,6 +315,11 @@ class MainActivity : Activity() {
             panel.removeAllViews()
             panel.addView(label("SERVER RUNNING\\n$url\\nFolder: ${folder.absolutePath}\\nConnect the other phone to this phone's hotspot or the same Wi-Fi, then open this link."))
             panel.addView(button("COPY SHARE LINK") { copy(url) })
+            body.findViewWithTag<LinearLayout>("fileSharePhoneInfo")?.apply {
+                removeAllViews()
+                addView(label("UPLOAD + DOWNLOAD READY\\n$url\\nBoth phones must be connected to the same Wi-Fi / hotspot. No internet required."))
+                addView(button("COPY OFFLINE SHARE LINK") { copy(url) })
+            }
             status.text = "Phone file server running • $ip:8765"
             toast("File sharing started")
         } catch (e: Exception) { phoneShareServer = null; toast("Server start nahi hua: ${e.message}") }
@@ -323,6 +331,10 @@ class MainActivity : Activity() {
         body.findViewWithTag<LinearLayout>("phoneShareInfo")?.apply {
             removeAllViews()
             addView(label("File server stopped"))
+        }
+        body.findViewWithTag<LinearLayout>("fileSharePhoneInfo")?.apply {
+            removeAllViews()
+            addView(label("Wi-Fi / hotspot file server stopped."))
         }
         status.text = "Phone file server stopped"
     }
